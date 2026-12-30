@@ -1,9 +1,35 @@
 /* 运行交付 HTML 内原脚本，最小宿主只提供状态和事件，不能替代浏览器。 */
 const {base,read}=require('../共用/contract.cjs')
-const {readFileSync}=require('node:fs')
+const fs=require('node:fs')
+const {tmpdir}=require('node:os')
+const {spawnSync}=require('node:child_process')
 const {join}=require('node:path')
 const {render}=require('../工坊/带票.cjs')
 const assert=require('node:assert/strict'),vm=require('node:vm')
+// 在干净的临时目录调用实际命令行，不依赖读者保存的票据，也不向项目目录写文件。
+function checkTicketFile(token){
+ const root=fs.mkdtempSync(join(tmpdir(),'hinge-check-'))
+ try{
+  for(const item of ['index.html','作品','共用/contract.cjs','工坊/带票.cjs','验收/证据/本版.sha256']){
+   fs.cpSync(join(base,item),join(root,item),{recursive:true})
+  }
+  fs.mkdirSync(join(root,'随行'))
+  const run=()=>spawnSync(process.execPath,['工坊/带票.cjs',token],{cwd:root,encoding:'utf8',timeout:15000})
+  const file=join(root,'随行','合页-'+token+'.html')
+  const first=run()
+  assert.equal(first.status,0,first.stderr)
+  assert.equal(fs.readFileSync(file,'utf8'),render(token))
+  assert.equal(run().status,0,'同内容再次生成应成功')
+  const local='保留现有版本'
+  fs.writeFileSync(file,local)
+  const conflict=run()
+  assert.equal(conflict.status,2)
+  assert.match(conflict.stderr,/已有同名文件且内容不同/)
+  assert.equal(fs.readFileSync(file,'utf8'),local)
+ }finally{
+  fs.rmSync(root,{recursive:true,force:true})
+ }
+}
 const html=read('index.html'),src=html.split('<script>')[1].split('</script>')[0]
 const body=html.split('<main tabindex="-1" id="page">')[1].split('</main>')[0]
 assert(!/fetch\(|XMLHttpRequest|WebSocket|localStorage|sessionStorage|indexedDB|navigator\.|import\(|<iframe|<form|onload=|<script src/.test(html))
@@ -69,13 +95,13 @@ async function test(){
  let packet=downloaded
  const expected=code()
  const sample='H1-11111-048-86'
- assert.equal(readFileSync(join(base,'随行/合页-'+sample+'.html'),'utf8'),render(sample))
+ checkTicketFile(sample)
  assert.equal(render(expected),packet,'本地带票与页面实际导出必须逐字节一致')
  for(const token of ['H1-00000-048-48',sample,'H1-11000-048-54']){
    assert.equal(render(token),val('carry(blueprint,'+JSON.stringify(token)+')'))
  }
  for(const wrong of ['H1-00000-048-47','../随行','<script>','H1-00000-101-04',null])assert.throws(()=>render(wrong))
- console.log('PASS 离线生成与页面导出同字节，错码、越界、路径及空输入拒收')
+ console.log('PASS 首次导出、重复生成、同名保护。离线生成与页面导出同字节，错码、越界、路径及空输入拒收')
  for(let j=0;j<3;j++){
   assert(!packet.includes(marker))
   assert.equal(packet.split('<script>').length,2)
